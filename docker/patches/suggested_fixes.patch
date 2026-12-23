@@ -1,0 +1,73 @@
+Suggested fixes. NOT applied in the image: to try them, run
+"git apply docker/patches/suggested_fixes.patch" and build the image again.
+
+1. greedy_solver.rs: return the cheapest conflict-free node taken from the queue,
+   not the first one generated.
+2. sat_flexible_time_model.rs, feasibility_analysis: ignore order variables of
+   alternatives that are not chosen (they made an unwrap() panic).
+3. Same function: the clause learned from a late sequence bans that sequence
+   (all its members and their order), not only the members before the late one.
+
+time_optimality_solver has the same code as 2 and 3; it is not changed here.
+
+diff --git a/src/algorithms/greedy_solver.rs b/src/algorithms/greedy_solver.rs
+index a522f42..70aabaa 100644
+--- a/src/algorithms/greedy_solver.rs
++++ b/src/algorithms/greedy_solver.rs
+@@ -622,10 +622,6 @@ impl Problem {
+                             &mut starvation_sets,
+                         );
+ 
+-                        if new_soln.conflicts.len() == 0 && new_soln.unallocated == 0 {
+-                            return Some((new_soln.clone(), assignments));
+-                        }
+-
+                         if !explored.contains(&new_soln) {
+                             //priority_queue.push(new_soln.clone());
+                             explored.insert(new_soln);
+@@ -633,9 +629,6 @@ impl Problem {
+                     }
+                 }
+ 
+-                if solution.conflicts.len() == 0 && solution.unallocated == 0 {
+-                    return Some((solution.clone(), assignments));
+-                }
+                 explored.insert(solution);
+             }
+         }
+diff --git a/src/algorithms/sat_flexible_time_model.rs b/src/algorithms/sat_flexible_time_model.rs
+index 5064cd8..7f09243 100644
+--- a/src/algorithms/sat_flexible_time_model.rs
++++ b/src/algorithms/sat_flexible_time_model.rs
+@@ -810,11 +810,10 @@ impl<CS: ClockSource + Clone + std::marker::Send + std::marker::Sync> SATFlexibl
+                 node_map.insert(v, pgraph.add_node(v));
+             }
+             for (after, before) in edges {
+-                pgraph.add_edge(
+-                    *node_map.get(&after).unwrap(),
+-                    *node_map.get(&before).unwrap(),
+-                    true,
+-                );
++                // The order variables of alternatives that are not chosen are free
++                if let (Some(after), Some(before)) = (node_map.get(&after), node_map.get(&before)) {
++                    pgraph.add_edge(*after, *before, true);
++                }
+             }
+             let Ok(res) = toposort(&pgraph, None) else {
+                 panic!("Sometthing wrong with SAT formula found cycle.");
+@@ -889,9 +888,14 @@ impl<CS: ClockSource + Clone + std::marker::Send + std::marker::Sync> SATFlexibl
+                                 if last_reservation_end >= latest {
+                                     // TODO(back track)
+                                     let mut formula = vec![];
+-                                    for j in last_gap..i {
++                                    // This sequence is too late: ban it, not its members
++                                    for j in last_gap..=i {
+                                         let v = var_list.get(&sched[j]).expect("File should be ");
+                                         formula.push(Lit::from_var(*v, false));
++                                        if j < i {
++                                            let v = comes_after_vars[&sched[j]][&sched[j + 1]];
++                                            formula.push(Lit::from_var(v, false));
++                                        }
+                                     }
+                                     learned_clauses.push(formula);
+                                     println!("Timed out {}, {}", latest, last_reservation_end);
